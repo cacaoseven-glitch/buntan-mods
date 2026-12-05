@@ -1,0 +1,6 @@
+{
+  "name": "my-mods",
+  "description": "分担Mods（buntan-mods）の配布用マーケットプレイス",
+  "owner": { "name": "cacaoseven-glitch" },
+  "plugins": [{ "name": "buntan-mods", "source": "./" }]
+}
