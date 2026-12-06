@@ -52,6 +52,7 @@ declare module 'claude-code' {
       activity: Shaped<Record<string, ActivityEntry>>
       mainBusy: Shaped<boolean> // メインが作業中（prompt.submit で true、turn.complete / session.stop で false。帯のネズミが走るかの判定に使う）
       mainActivity: Shaped<MainActivity | null>
+      inUse: Shaped<Record<string, number>> // プラグインごとの呼び出し中の数（tool.call の前後で増減。パネルの黄色表示用）
       codex: Shaped<CodexJob[]> // Codex の実行中ジョブ（監視タイマーが書く。帯とパネルが読む）
     }
   }

@@ -12,7 +12,6 @@ import {
   formatTokens,
   localClock,
   oneLine,
-  padWidth,
   remainingColor,
   remainingText,
   remainingTokens,
@@ -53,8 +52,10 @@ export type DashboardData = {
   commands: { source: string; plugin?: string }[] | null
   codex: CodexJob[] // Codex の実行中ジョブ
   pluginUse: PluginUse
+  activePlugins?: string[] // いま使っているプラグイン（黄色で出す）
   enabled: boolean
   main: string
+  mainBusy?: boolean // メインが作業中なら「メイン：…」を黄色に
   jobs: Job[]
   agentDefs: readonly { label: string; agent: string; model: string }[]
   who: (agent: string) => string
@@ -80,14 +81,38 @@ const card = (U: UI, width: number, color: string, children: any) => (
     {children}
   </U.Box>
 )
-// バー 1 行 = 親 Text 1 つ + 色ごとの子 Text 数個
-const bar = (U: UI, left: number, width: number) => (
-  <U.Text wrap="truncate-end">
-    {barRuns(left, width).map(r => (
-      <U.Text backgroundColor={r.color}>{' '.repeat(r.len)}</U.Text>
-    ))}
-  </U.Text>
-)
+// バー 1 行 = 幅いっぱいの Box に、色ごとの Box を長さの比（flexGrow）で並べる。
+// 空白文字で描くと、デスクトップでは空白が細く描かれてカードより短くなるため。
+// 真ん中（50%）には白い区切りを 1 本入れる
+const BAR_MID = '#e5e7eb'
+type Run = { color: string; len: number }
+const splitRuns = (runs: Run[], at: number): [Run[], Run[]] => {
+  const a: Run[] = []
+  const b: Run[] = []
+  let pos = 0
+  for (const r of runs) {
+    const inA = Math.max(0, Math.min(r.len, at - pos))
+    if (inA > 0) a.push({ color: r.color, len: inA })
+    if (r.len - inA > 0) b.push({ color: r.color, len: r.len - inA })
+    pos += r.len
+  }
+  return [a, b]
+}
+const segs = (U: UI, runs: Run[]) =>
+  runs.map(r => <U.Box width={0} height={1} flexGrow={r.len} backgroundColor={r.color} />)
+const bar = (U: UI, left: number, width: number) => {
+  const runs = barRuns(left, width)
+  const total = runs.reduce((n, r) => n + r.len, 0)
+  const mid = Math.floor(total / 2)
+  const [a, b] = splitRuns(runs, mid)
+  return (
+    <U.Box width="100%" height={1}>
+      <U.Box width={0} height={1} flexGrow={mid}>{segs(U, a)}</U.Box>
+      <U.Box width={1} height={1} flexShrink={0} backgroundColor={BAR_MID} />
+      <U.Box width={0} height={1} flexGrow={total - mid}>{segs(U, b)}</U.Box>
+    </U.Box>
+  )
+}
 // 「ラベル の残り」「98%」「バー」「補足」の 4 行カード
 const remainCard = (U: UI, width: number, frame: string, title: string, left: number, barW: number, note?: string) =>
   card(
@@ -183,24 +208,35 @@ const rolesArea = (U: UI, d: DashboardData) => {
   const labelW = Math.max(...d.agentDefs.map(a => displayWidth(a.label)))
   return (
     <U.Box flexDirection="column">
-      {heading(
-        U,
-        '分担Mods',
-        <>
-          <U.Text bold color={d.enabled ? 'green' : 'yellow'}>役割分担：{d.enabled ? 'オン' : 'オフ'}</U.Text>
-          <U.Text>メイン：{d.main}</U.Text>
-        </>,
-      )}
+      {heading(U, '分担Mods')}
+      {/* 見出しの横に詰めると切れるので、状態は見出しの下の 1 行に */}
+      <U.Box gap={2}>
+        <U.Text bold color={d.enabled ? 'green' : 'yellow'}>役割分担：{d.enabled ? 'オン' : 'オフ'}</U.Text>
+        <U.Text wrap="truncate-end" color={d.mainBusy ? 'yellow' : undefined} bold={!!d.mainBusy}>
+          メイン：{d.main}
+        </U.Text>
+      </U.Box>
       <U.Box borderStyle="round" borderColor={FRAME_PLAIN} paddingX={1} flexDirection="column">
         {d.agentDefs.map(r => {
           const n = d.jobs.filter(j => j.agent === r.agent).length
-          const active = d.jobs.some(j => j.agent === r.agent && j.state === 'running')
+          // 動いているかはエンジンの担当一覧を正とする（取れないときだけ jobs）
+          const active =
+            d.agents !== null
+              ? d.agents.some(a => RUNNING.includes(a.status) && (a.type === r.agent || a.type === `buntan-mods:${r.agent}`))
+              : d.jobs.some(j => j.agent === r.agent && j.state === 'running')
+          // 動いている担当は ▶ と行全体を黄色に
+          const style = { dimColor: !d.enabled && !active, color: active ? 'yellow' : undefined, bold: active }
+          // 2 列：ラベルは固定幅の欄（全角の描かれ方に左右されず「…」がそろう）、右に担当
           return (
-            <U.Text dimColor={!d.enabled} wrap="truncate-end">
-              {active ? <U.Text color="yellow">▶ </U.Text> : '  '}
-              {padWidth(r.label, labelW)} … {d.who(r.agent)}
-              {n > 0 ? ` ×${n}` : ''}
-            </U.Text>
+            <U.Box>
+              <U.Box width={labelW + 4} flexShrink={0}>
+                <U.Text {...style} wrap="truncate-end">{active ? '▶ ' : '  '}{r.label}</U.Text>
+              </U.Box>
+              <U.Text {...style} wrap="truncate-end">
+                … {d.who(r.agent)}
+                {n > 0 ? ` ×${n}` : ''}
+              </U.Text>
+            </U.Box>
           )
         })}
       </U.Box>
@@ -210,7 +246,7 @@ const rolesArea = (U: UI, d: DashboardData) => {
 
 // ---- ③ プラグイン ----
 export type PluginRow = { name: string; skill: number; agent: number; mcp: number; commands: number }
-export function pluginRows(commands: { source: string; plugin?: string }[] | null, use: PluginUse): PluginRow[] {
+export function pluginRows(commands: { source: string; plugin?: string }[] | null, use: PluginUse, active: string[] = []): PluginRow[] {
   const map = new Map<string, PluginRow>()
   const get = (name: string) => {
     let r = map.get(name)
@@ -218,6 +254,7 @@ export function pluginRows(commands: { source: string; plugin?: string }[] | nul
     return r
   }
   for (const c of commands ?? []) if (c.source === 'plugin' && c.plugin) get(c.plugin).commands++
+  for (const name of active) get(name) // 使用中なのに一覧に無いものも出す
   for (const [name, u] of Object.entries(use)) {
     const r = get(name)
     r.skill = u.skill
@@ -225,14 +262,19 @@ export function pluginRows(commands: { source: string; plugin?: string }[] | nul
     r.mcp = u.mcp
   }
   const total = (r: PluginRow) => r.skill + r.agent + r.mcp
-  return [...map.values()].sort((a, b) => total(b) - total(a) || a.name.localeCompare(b.name))
+  const on = (r: PluginRow) => (active.includes(r.name) ? 1 : 0)
+  return [...map.values()].sort((a, b) => on(b) - on(a) || total(b) - total(a) || a.name.localeCompare(b.name))
 }
 export function pluginLine(r: PluginRow): string {
   const parts = [r.skill > 0 && `スキル ${r.skill}`, r.agent > 0 && `担当 ${r.agent}`, r.mcp > 0 && `MCP ${r.mcp}`].filter(Boolean)
   return parts.length > 0 ? `${displayPluginName(r.name)}  ${parts.join(' ・ ')}` : `${displayPluginName(r.name)}  読み込み済み（コマンド ${r.commands} 個）`
 }
 const pluginArea = (U: UI, d: DashboardData) => {
-  const rows = d.commands === null && Object.keys(d.pluginUse).length === 0 ? null : pluginRows(d.commands, d.pluginUse)
+  const active = d.activePlugins ?? []
+  const rows =
+    d.commands === null && Object.keys(d.pluginUse).length === 0 && active.length === 0
+      ? null
+      : pluginRows(d.commands, d.pluginUse, active)
   let body: any
   if (rows === null) body = <U.Text dimColor>{NO_DATA}</U.Text>
   else if (rows.length === 0) body = <U.Text dimColor>まだありません</U.Text>
@@ -240,9 +282,16 @@ const pluginArea = (U: UI, d: DashboardData) => {
     const shown = rows.slice(0, PLUGIN_ROWS)
     body = (
       <U.Box flexDirection="column">
-        {shown.map(r => (
-          <U.Text dimColor={r.skill + r.agent + r.mcp === 0} wrap="truncate-end">{pluginLine(r)}</U.Text>
-        ))}
+        {shown.map(r => {
+          // 使用中は ▶ と黄色（分担Mods の担当表と同じ見せ方）。使ったことがあるものは白、未使用はグレー
+          const on = active.includes(r.name)
+          return (
+            <U.Text dimColor={!on && r.skill + r.agent + r.mcp === 0} color={on ? 'yellow' : undefined} bold={on} wrap="truncate-end">
+              {on ? '▶ ' : '  '}
+              {pluginLine(r)}
+            </U.Text>
+          )
+        })}
         {rows.length > shown.length && <U.Text dimColor>ほか {rows.length - shown.length} 個</U.Text>}
       </U.Box>
     )

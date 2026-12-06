@@ -66,6 +66,9 @@ const mainBusyAtom = atom({ plugin: 'buntan-mods', key: 'mainBusy' } as const, f
 const mainActivityAtom = atom({ plugin: 'buntan-mods', key: 'mainActivity' } as const, null, { shape: 'mainActivity-1' })
 
 // Codex の実行中ジョブ（監視タイマーが書く。帯のネズミが「起きて待つ」かの判定とパネルに使う）
+// プラグインごとの呼び出し中の数（スキル・担当・MCP。tool.call の前で +1、終わったら -1）
+const inUseAtom = atom({ plugin: 'buntan-mods', key: 'inUse' } as const, {}, { shape: 'inUse-1' })
+
 const codexAtom = atom({ plugin: 'buntan-mods', key: 'codex' } as const, [], { shape: 'codex-1' })
 
 // 実行中の担当がいる間だけ 5 秒おきに再描画する（いなくなったら止める）
@@ -532,6 +535,7 @@ ${ROLES}
 
   // 使用回数の観察：入力は変えず、数えるのに失敗しても本来の呼び出しは止めない
   on('tool.call', async ($, e, next) => {
+    let inUseName: string | undefined
     try {
       const x = e as any
       let key: 'skill' | 'agent' | 'mcp' | undefined
@@ -553,6 +557,8 @@ ${ROLES}
           ...u,
           [n]: { skill: 0, agent: 0, mcp: 0, ...u[n], [k]: (u[n]?.[k] ?? 0) + 1 },
         }))
+        await update($, inUseAtom, (u: Record<string, number>) => ({ ...u, [n]: (u[n] ?? 0) + 1 }))
+        inUseName = n
       }
     } catch {
       // 数えられなくても素通し
@@ -588,12 +594,27 @@ ${ROLES}
     } catch {
       // 監視できなくても素通し
     }
-    return next(e)
+    try {
+      return await next(e)
+    } finally {
+      // 呼び出しが終わった：呼び出し中の数を戻す
+      if (inUseName) {
+        const n = inUseName
+        try {
+          await update($, inUseAtom, (u: Record<string, number>) => {
+            const { [n]: c = 0, ...rest } = u
+            return c > 1 ? { ...rest, [n]: c - 1 } : rest
+          })
+        } catch {
+          // 戻せなくても素通し
+        }
+      }
+    }
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const U = $.ui.resolve(e)
-    const [enabled, jobs, pluginUse, usage, finished, activity, codex] = await Promise.all([
+    const [enabled, jobs, pluginUse, usage, finished, activity, codex, inUse, mainBusy] = await Promise.all([
       read($, enabledAtom),
       read($, jobsAtom),
       read($, pluginUseAtom),
@@ -601,6 +622,8 @@ ${ROLES}
       read($, finishedAtom),
       read($, activityAtom),
       read($, codexAtom),
+      read($, inUseAtom),
+      read($, mainBusyAtom),
     ])
     await read($, tickAtom) // 再描画の合図
     const main = (await tryGet(async () => await $.session.model())) || 'メイン'
@@ -609,7 +632,16 @@ ${ROLES}
     const now = (await tryGet(async () => await $.clock.now())) ?? Date.now()
     const agentsRunning = !!agents?.some(a => RUNNING.includes(a.status))
     if (agentsRunning) ensureTicker($)
+    // いま使っているプラグイン：呼び出し中のもの・実行中の担当・実行中の Codex
+    const activePlugins = new Set(Object.keys(inUse).filter(k => (inUse[k] ?? 0) > 0))
+    for (const a of agents ?? []) {
+      const p = RUNNING.includes(a.status) ? pluginOf(typeof a.type === 'string' ? a.type : undefined) : undefined
+      if (p) activePlugins.add(p)
+    }
+    if (codex.length > 0) activePlugins.add('codex')
     return renderDashboard(U, {
+      activePlugins: [...activePlugins],
+      mainBusy,
       bodyColumns: e.props.bodyColumns,
       rows: e.viewport?.rows ?? 24,
       now,

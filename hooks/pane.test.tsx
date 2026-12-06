@@ -20,6 +20,7 @@ import {
   remainingTokens,
 } from './usage'
 import { mouseFrame, mouseGround, mouseSays, mouseSaysCapped, mouseSaysWait, mouseSvg, MOUSE_W, withCodexLine } from './mouse'
+import { pluginRows } from './dashboard'
 
 const PANE = {
   plugin: 'buntan-mods',
@@ -197,10 +198,64 @@ test('分担Mods：担当表と回数', async ($, on) => {
   setup($, on)
   await start($)
   const ui = await mount($, 'desktop')
-  await has(ui, /調べる +… 担当：scout（Haiku 5\.5）/)
+  await has(ui, /調べる/)
+  await has(ui, /… 担当：scout（Haiku 5\.5）/)
   await has(ui, /役割分担：オン/)
   await has(ui, /メイン：Fable 5\.2/)
   await ui.unmount()
+})
+
+test('分担Mods：動いている担当の行は ▶ と文字が黄色、ほかは黄色でない', async ($, on) => {
+  setup($, on, { agents: [agent({})] }) // coder が実行中
+  await start($)
+  const ui = await mount($, 'desktop')
+  const coder = await ui.find({ type: 'Text', text: /▶ コードを書く/ })
+  expect(coder?.props?.color).toBe('yellow')
+  const coderWho = await ui.find({ type: 'Text', text: /… 担当：coder/ })
+  expect(coderWho?.props?.color).toBe('yellow')
+  const scout = await ui.find({ type: 'Text', text: /^ *調べる$/ })
+  expect(scout?.props?.color).toBeUndefined()
+  expect(scout?.text).not.toMatch(/▶/)
+  const scoutWho = await ui.find({ type: 'Text', text: /… 担当：scout/ })
+  expect(scoutWho?.props?.color).toBeUndefined()
+  await ui.unmount()
+})
+
+test('分担Mods：メインは作業中だけ黄色、作業していなければ白', async ($, on) => {
+  setup($, on)
+  await start($)
+  const ui = await mount($, 'desktop')
+  const idle = await ui.find({ type: 'Text', text: /メイン：Fable 5\.2/ })
+  expect(idle?.props?.color).toBeUndefined()
+  await ui.unmount()
+  await $.prompt.submit({ text: 'こんにちは' } as any)
+  const ui2 = await mount($, 'desktop')
+  const busy = await ui2.find({ type: 'Text', text: /メイン：Fable 5\.2/ })
+  expect(busy?.props?.color).toBe('yellow')
+  await ui2.unmount()
+})
+
+test('プラグイン：実行中の担当のプラグインは ▶ と黄色で先頭、ほかは黄色でない', async ($, on) => {
+  setup($, on, {
+    agents: [agent({})], // buntan-mods:coder が実行中
+    commands: [
+      { source: 'plugin', plugin: 'aaa-plugin' },
+      { source: 'plugin', plugin: 'buntan-mods' },
+    ],
+  })
+  await start($)
+  const ui = await mount($, 'desktop')
+  const mine = await ui.find({ type: 'Text', text: /▶ buntan-mods/ })
+  expect(mine?.props?.color).toBe('yellow')
+  const other = await ui.find({ type: 'Text', text: /aaa-plugin/ })
+  expect(other?.props?.color).toBeUndefined()
+  expect(other?.text).not.toMatch(/▶/)
+  await ui.unmount()
+})
+
+test('純関数：pluginRows は使用中のものを先頭に置き、一覧に無くても加える', () => {
+  const rows = pluginRows([{ source: 'plugin', plugin: 'aaa' }], { bbb: { skill: 3, agent: 0, mcp: 0 } }, ['zzz'])
+  expect(rows.map(r => r.name)).toEqual(['zzz', 'bbb', 'aaa'])
 })
 
 // ---- 更新バグ修正・完了スナップショット・コネクタ名 ----
