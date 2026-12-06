@@ -1,4 +1,5 @@
-import { oneLine } from './usage'
+import type { CodexJob } from 'claude-code'
+import { formatElapsed, oneLine } from './usage'
 
 // ネズミのキャラクター：SVG（desktop / vscode / mobile）、ASCII のコマ（terminal 用。半角、1 行 12 桁、4 行固定）、吹き出しの文
 export const MOUSE_W = 12
@@ -12,13 +13,17 @@ const GROUND = '_ . '.repeat(8)
 const SLEEP_Z = ['        z', '       z Z', '      z Z z'].map(PAD)
 const SLEEP_BODY = ['    ()_()', '   (-.- )~~', '   (")(")'].map(PAD)
 
-export type MouseKind = 'run' | 'sleep'
+const WAIT_A = ['    ()_()...', '   (o.o )', '    /> >|'].map(PAD)
+const WAIT_B = ['    ()_()...', '   (o.o )', '    /> >/'].map(PAD)
+
+export type MouseKind = 'run' | 'sleep' | 'wait'
 
 // 地面：frame ごとに 1 桁ずつ左へ流れる（周期 4）
 export const mouseGround = (frame: number): string => GROUND.slice(mod(frame, 4)).slice(0, MOUSE_W)
 
 // 走る：コマ A/B を交互に + 地面。寝る：z が 3 コマで浮かぶ（frozen なら止め絵＝z が最大）。terminal では frame 0 の止め絵だけ使う
 export function mouseFrame(kind: MouseKind, frame: number, frozen = false): string[] {
+  if (kind === 'wait') return [...(mod(frame, 2) === 0 ? WAIT_A : WAIT_B), mouseGround(0)]
   if (kind === 'sleep') return [frozen ? SLEEP_Z[2]! : SLEEP_Z[mod(frame, 3)]!, ...SLEEP_BODY]
   return [...(mod(frame, 2) === 0 ? RUN_A : RUN_B), mouseGround(frame)]
 }
@@ -69,6 +74,22 @@ export function mouseSays(input: MouseSayInput): string[] {
   if (input.running.length > 2) lines.push(`ほか ${input.running.length - 2} 体も走ってるチュー`)
   if (lines.length === 0) lines.push('がんばってるチュー！')
   return lines
+}
+
+// Codex 待ちの吹き出し（3 行以内）：1 行目の挨拶 + ジョブ（最大 2 件。3 件以上は 1 件 + 「ほか N 件」）
+export function mouseSaysWait(codex: CodexJob[], now: number, max = 3): string[] {
+  const lines = ['Codex が作業中だチュー。起きて待ってるチュー！']
+  const room = Math.max(0, max - 1)
+  const shown = codex.length <= room ? codex.length : Math.max(0, room - 1)
+  for (const j of codex.slice(0, shown)) lines.push(`・${j.title} ${j.phase}（${formatElapsed(Math.max(0, now - j.startedAt))}）`)
+  if (codex.length > shown && room > 0) lines.push(`ほか ${codex.length - shown} 件`)
+  return lines.slice(0, max)
+}
+
+// 走っている吹き出しの最後に、Codex も動いていることを足す（max 行に収まるときだけ）
+export function withCodexLine(lines: string[], codex: CodexJob[], max = 3): string[] {
+  if (codex.length === 0 || lines.length >= max) return lines
+  return [...lines, `Codex も作業中だチュー（${codex[0]!.phase}）`]
 }
 
 // ---- SVG のネズミ（viewBox 120x100・透明背景・パスだけ。<text> / <image> / 外部参照なし） ----
@@ -150,7 +171,49 @@ const sleepSvg = () =>
   zShape(94, 50, 8, -26, 0.5, 0.9, '0s') + zShape(94, 50, 8, -26, 0.7, 1.2, '1s') + zShape(94, 50, 8, -26, 0.9, 1.5, '2s') +
   `</g>`
 
+// 起きて待つ：立って目を開け、ときどき瞬き。つま先をトントン、指し棒を床について揺らし、頭の右上に「…」
+const blinkEye = (cx: number, cy: number, rx: number, ry: number, begin: string) =>
+  `<g transform="translate(${cx} ${cy})"><g>${anim('scale', '1 1;1 1;1 0.1;1 1;1 1', '3.5s', `keyTimes="0;0.9;0.93;0.96;1" begin="${begin}"`)}` +
+  `<g transform="translate(${-cx} ${-cy})">${eye(cx, cy, rx, ry)}</g></g></g>`
+const standLeg = (hx: number, tap: boolean) => {
+  const foot = `<ellipse cx="${hx + 3}" cy="88" rx="7.5" ry="3.8" fill="${C.glove}" ${OUT}/>`
+  return (
+    `<g><rect x="${hx - 4.5}" y="68" width="9" height="19" rx="4.5" fill="${C.body}" ${OUT}/>` +
+    (tap ? `<g>${foot}${anim('rotate', `0 ${hx - 2} 90;-14 ${hx - 2} 90;0 ${hx - 2} 90`, '0.6s')}</g>` : foot) +
+    `</g>`
+  )
+}
+const waitDot = (cx: number, begin: string) =>
+  `<circle cx="${cx}" cy="14" r="2.4" fill="#94a3b8" opacity="0">` +
+  `<animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;0.15;0.7;0.85;1" dur="1.5s" begin="${begin}" repeatCount="indefinite"/></circle>`
+
+const waitSvg = () =>
+  `<g><ellipse cx="56" cy="93" rx="26" ry="3" fill="#000000" opacity="0.14"/>` +
+  waitDot(101, '0s') + waitDot(108, '0.3s') + waitDot(115, '0.6s') +
+  // 指し棒（床について揺らす。つかんでいる手のあたりが支点）
+  `<g><line x1="103" y1="49" x2="107" y2="92" stroke="${C.stick}" stroke-width="2.4" stroke-linecap="round"/>` +
+  `<circle cx="102.8" cy="48" r="2.6" fill="#ffffff" stroke="${C.stick}" stroke-width="1"/>${swing(3, 101, 62, '2.2s')}</g>` +
+  `<g>${anim('translate', '0 0;0 -1;0 0', '2.4s')}` +
+  // しっぽ（ゆっくり）
+  `<g><path d="M36 66 C22 70 12 58 20 46" fill="none" stroke="${C.line}" stroke-width="3" stroke-linecap="round"/>${swing(6, 36, 66, '2.4s')}</g>` +
+  // 足（後ろは立つだけ、前はつま先トントン）
+  standLeg(46, false) + standLeg(62, true) +
+  // 後ろの手（たらす）
+  `<g><path d="M46 62 L40 76" fill="none" stroke="${C.line}" stroke-width="9" stroke-linecap="round"/><path d="M46 62 L40 76" fill="none" stroke="${C.body}" stroke-width="6" stroke-linecap="round"/>${glove(40, 78, 5.5)}</g>` +
+  // 体
+  `<ellipse cx="56" cy="64" rx="20" ry="17" fill="${C.body}" ${OUT}/>` +
+  // 耳と頭
+  ear(52, 19, 12) + ear(83, 17, 12) +
+  `<ellipse cx="70" cy="38" rx="27" ry="22" fill="${C.body}" ${OUT}/>` +
+  `<circle cx="61" cy="47" r="5" fill="${C.ear}" opacity="0.85"/>` +
+  blinkEye(68, 33, 5.6, 7.2, '0s') + blinkEye(85, 33, 5.2, 6.8, '0s') +
+  `<ellipse cx="95" cy="40" rx="3.6" ry="2.8" fill="${C.nose}" ${OUT}/>` +
+  `<path d="M79 49 Q85 53 91 49" fill="none" stroke="${C.line}" stroke-width="1.8" stroke-linecap="round"/>` +
+  // 指し棒を持つ手
+  `<g><path d="M70 63 L96 62" fill="none" stroke="${C.line}" stroke-width="9" stroke-linecap="round"/><path d="M70 63 L96 62" fill="none" stroke="${C.body}" stroke-width="6" stroke-linecap="round"/>${glove(100, 62, 6)}</g>` +
+  `</g></g>`
+
 // ネズミの SVG 文字列（Svg 要素の source にそのまま渡せる純ベクター）
 export function mouseSvg(state: MouseKind): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 100" width="120" height="100">${state === 'run' ? runSvg() : sleepSvg()}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 100" width="120" height="100">${state === 'run' ? runSvg() : state === 'wait' ? waitSvg() : sleepSvg()}</svg>`
 }

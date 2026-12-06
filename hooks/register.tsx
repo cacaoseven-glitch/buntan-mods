@@ -1,10 +1,10 @@
 import { atom, read, update } from 'claude-code'
-import type { ActivityEntry, AgentSnap, Register, UsageSnap } from 'claude-code'
+import type { ActivityEntry, AgentSnap, CodexJob, Register, UsageSnap } from 'claude-code'
 import type { Job, PluginUse } from '../types'
 import { renderDashboard, RUNNING } from './dashboard'
-import { mouseFrame, mouseSaysCapped, mouseSvg } from './mouse'
+import { mouseFrame, mouseSaysCapped, mouseSaysWait, mouseSvg, withCodexLine } from './mouse'
 import type { MainActivity, RunningAgent } from './mouse'
-import { activityDetail, clipWidth, describeUsage, formatUsage, mcpServerOf, oneLine, pluginOf } from './usage'
+import { activityDetail, clipWidth, CODEX_FILE_MAX_AGE_MS, codexStateRoot, describeUsage, formatUsage, mcpServerOf, oneLine, pickActiveCodexJobs, pluginOf } from './usage'
 
 const SECTION_ID = 'buntan-mods:roles'
 
@@ -65,6 +65,9 @@ const tickAtom = atom({ plugin: 'buntan-mods', key: 'tick' } as const, 0, { shap
 const mainBusyAtom = atom({ plugin: 'buntan-mods', key: 'mainBusy' } as const, false, { shape: 'mainBusy-1' })
 const mainActivityAtom = atom({ plugin: 'buntan-mods', key: 'mainActivity' } as const, null, { shape: 'mainActivity-1' })
 
+// Codex の実行中ジョブ（監視タイマーが書く。帯のネズミが「起きて待つ」かの判定とパネルに使う）
+const codexAtom = atom({ plugin: 'buntan-mods', key: 'codex' } as const, [], { shape: 'codex-1' })
+
 // 実行中の担当がいる間だけ 5 秒おきに再描画する（いなくなったら止める）
 let tickTimer: { cancel: () => void } | undefined
 const ensureTicker = ($: any) => {
@@ -87,6 +90,93 @@ const ensureTicker = ($: any) => {
     tickTimer = undefined
   }
 }
+
+// ---- Codex ジョブの監視 ----
+// このセッションで頼んだ Codex ジョブ（running / queued）を、Codex プラグインの state.json から読む。失敗したら空
+const readCodexJobs = async ($: any): Promise<CodexJob[]> => {
+  try {
+    const sessionId = (await $.session.id()) as string
+    const now = (await $.clock.now()) as number
+    const env = {
+      CLAUDE_CONFIG_DIR: await $.env.get('CLAUDE_CONFIG_DIR'),
+      USERPROFILE: await $.env.get('USERPROFILE'),
+      HOME: await $.env.get('HOME'),
+    }
+    const root = codexStateRoot($.plugin.root, env)
+    const entries = (await $.fs.list(root)) as { name: string; kind: string }[]
+    const states: unknown[] = []
+    for (const en of entries) {
+      if (en.kind !== 'dir') continue
+      try {
+        const file = `${root}/${en.name}/state.json`
+        const st = await $.fs.stat(file)
+        if (now - st.mtimeMs > CODEX_FILE_MAX_AGE_MS) continue
+        states.push(JSON.parse(await $.fs.read(file)))
+      } catch {
+        // 壊れた・読めない state.json は飛ばす
+      }
+    }
+    return pickActiveCodexJobs(states, sessionId, now)
+  } catch {
+    return []
+  }
+}
+
+const CODEX_POLL_MS = 5000
+const CODEX_MIN_WATCH_MS = 60_000
+const CODEX_EMPTY_LIMIT = 3
+let codexTimer: { cancel: () => void } | undefined
+let codexStartedAt = 0
+let codexEmpty = 0
+let codexSig = ''
+const codexSignature = (jobs: CodexJob[]) => jobs.map(j => `${j.id}:${j.phase}`).join('|')
+
+const stopCodexWatch = async ($: any) => {
+  codexTimer?.cancel()
+  codexTimer = undefined
+  if (codexSig !== '') {
+    codexSig = ''
+    await update($, codexAtom, () => [])
+  }
+}
+// 1 回読んで、中身（id と phase）が変わったときだけ atom を書く。実行中の間は経過時間用に tickAtom も動かす
+const pollCodex = async ($: any) => {
+  try {
+    const jobs = await readCodexJobs($)
+    const sig = codexSignature(jobs)
+    if (sig !== codexSig) {
+      codexSig = sig
+      await update($, codexAtom, () => jobs)
+    } else if (jobs.length > 0) {
+      await update($, tickAtom, (n: number) => n + 1)
+    }
+    codexEmpty = jobs.length === 0 ? codexEmpty + 1 : 0
+    const now = (await $.clock.now()) as number
+    if (codexEmpty >= CODEX_EMPTY_LIMIT && now - codexStartedAt >= CODEX_MIN_WATCH_MS) await stopCodexWatch($)
+  } catch {
+    // 次の周期でやり直す
+  }
+}
+// 監視を始める（動いていれば猶予をやり直すだけ）。最初の 1 回はすぐ読む
+const startCodexWatch = async ($: any) => {
+  try {
+    codexStartedAt = (await $.clock.now()) as number
+    codexEmpty = 0
+    if (!codexTimer) {
+      try {
+        codexTimer = $.clock.every(CODEX_POLL_MS, () => pollCodex($))
+      } catch {
+        codexTimer = undefined
+      }
+    }
+    await pollCodex($)
+  } catch {
+    // 監視できなくても他は止めない
+  }
+}
+const isCodexCall = (x: any): boolean =>
+  (x.tool === 'Agent' && x.subagent_type === 'codex:codex-rescue') ||
+  (x.tool === 'Bash' && typeof x.command === 'string' && x.command.includes('codex-companion'))
 
 let isInjected = false
 const label = (on: boolean) => (on ? 'オン' : 'オフ')
@@ -162,6 +252,12 @@ export const register: Register = on => {
     await refreshUsage($)
     showStatus($, await read($, enabledAtom))
     void $.ui.open({ id: PANE, title: TITLE })
+    // 前から動いている Codex ジョブがあれば監視を始める
+    try {
+      if ((await readCodexJobs($)).length > 0) await startCodexWatch($)
+    } catch {
+      // 素通し
+    }
     return next(e)
   })
 
@@ -272,12 +368,13 @@ ${ROLES}
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     // 帯が描き直されるよう、状態の atom を read する
-    const [enabled, jobs, mainBusy, mainActivity, activity] = await Promise.all([
+    const [enabled, jobs, mainBusy, mainActivity, activity, codex] = await Promise.all([
       read($, enabledAtom),
       read($, jobsAtom),
       read($, mainBusyAtom),
       read($, mainActivityAtom),
       read($, activityAtom),
+      read($, codexAtom),
     ])
     // 担当の実行中は agent.list を正とする。一覧が取れないときだけ jobs で判定する
     const agents = await tryGet(async () => (await $.agent.list()) as any[])
@@ -288,6 +385,9 @@ ${ROLES}
             .map(a => ({ agent: String(a.type ?? '').replace(/^buntan-mods:/, ''), task: String(a.description ?? ''), id: a.id }))
         : jobs.filter(j => j.state === 'running').map(j => ({ agent: j.agent, task: j.task }))
     const busy = !!e.props.isWorking || mainBusy || runs.length > 0
+    // 3 状態：Claude 側が忙しければ run、そうでなく Codex が動いていれば wait、どちらでもなければ sleep
+    const mode: 'run' | 'wait' | 'sleep' = busy ? 'run' : codex.length > 0 ? 'wait' : 'sleep'
+    const nowMs = (await tryGet(async () => (await $.clock.now()) as number)) ?? Date.now()
     const running: RunningAgent[] = runs.map(r => {
       const act = r.id !== undefined ? activity[r.id] : undefined
       return {
@@ -302,8 +402,13 @@ ${ROLES}
     // 幅：ネズミ分（約 14 桁）と吹き出しの枠・余白・隙間を引く
     const textW = Math.max(10, (e.props.bodyColumns ?? 80) - 19)
     // 吹き出し／おやすみ
-    const says = busy ? mouseSaysCapped({ mainBusy: mainBusy || !!e.props.isWorking, mainActivity, running }, 3) : []
-    const sayBox = busy ? (
+    const says =
+      mode === 'run'
+        ? withCodexLine(mouseSaysCapped({ mainBusy: mainBusy || !!e.props.isWorking, mainActivity, running }, 3), codex, 3)
+        : mode === 'wait'
+          ? mouseSaysWait(codex, nowMs, 3)
+          : []
+    const sayBox = mode !== 'sleep' ? (
       <Box borderStyle="round" borderColor="#facc15" paddingX={1} flexDirection="column">
         {says.map(l => (
           <Text wrap="truncate-end">{clipWidth(oneLine(l, textW), textW)}</Text>
@@ -329,16 +434,16 @@ ${ROLES}
     }
     const mouse = hasSvg ? (
       <Svg
-        source={mouseSvg(busy ? 'run' : 'sleep')}
-        alt={busy ? '走っているネズミ' : '寝ているネズミ'}
+        source={mouseSvg(mode)}
+        alt={mode === 'run' ? '走っているネズミ' : mode === 'wait' ? '起きて待っているネズミ' : '寝ているネズミ'}
         width={96}
         height={80}
         isInteractive
       />
     ) : (
       <Box width={12} flexDirection="column">
-        {mouseFrame(busy ? 'run' : 'sleep', 0).map((r, i) => (
-          <Text color={busy ? '#e5e7eb' : i === 0 ? '#93c5fd' : undefined} dimColor={!busy && i !== 0} wrap="truncate-end">
+        {mouseFrame(mode, 0).map((r, i) => (
+          <Text color={mode !== 'sleep' ? '#e5e7eb' : i === 0 ? '#93c5fd' : undefined} dimColor={mode === 'sleep' && i !== 0} wrap="truncate-end">
             {r}
           </Text>
         ))}
@@ -477,18 +582,25 @@ ${ROLES}
     } catch {
       // 記録できなくても素通し
     }
+    // Codex に渡した（担当の呼び出し / codex-companion の実行）なら、ジョブの監視を始める
+    try {
+      if (isCodexCall(e as any)) await startCodexWatch($)
+    } catch {
+      // 監視できなくても素通し
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const U = $.ui.resolve(e)
-    const [enabled, jobs, pluginUse, usage, finished, activity] = await Promise.all([
+    const [enabled, jobs, pluginUse, usage, finished, activity, codex] = await Promise.all([
       read($, enabledAtom),
       read($, jobsAtom),
       read($, pluginUseAtom),
       read($, usageAtom),
       read($, finishedAtom),
       read($, activityAtom),
+      read($, codexAtom),
     ])
     await read($, tickAtom) // 再描画の合図
     const main = (await tryGet(async () => await $.session.model())) || 'メイン'
@@ -506,6 +618,7 @@ ${ROLES}
       activity,
       agents,
       commands,
+      codex,
       pluginUse,
       enabled,
       main,

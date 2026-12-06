@@ -1,4 +1,4 @@
-import type { SessionContextUsage, SessionCost, SessionRateLimit } from 'claude-code'
+import type { CodexJob, SessionContextUsage, SessionCost, SessionRateLimit } from 'claude-code'
 
 const WARN = 80
 
@@ -272,4 +272,48 @@ export function activityDetail(e: any, width = 60): string {
     d = server ? `${displayPluginName(server)} ${tail}` : tail
   }
   return oneLine(d, width)
+}
+
+// ---- Codex ジョブの読み取り（純関数） ----
+// Codex プラグインの状態フォルダ：<.claude>/plugins/data/codex-openai-codex/state
+export function codexStateRoot(
+  pluginRoot: string | undefined,
+  env: { CLAUDE_CONFIG_DIR?: string; USERPROFILE?: string; HOME?: string } = {},
+): string {
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '')
+  const root = norm(pluginRoot ?? '')
+  const i = root.lastIndexOf('/plugins/')
+  let base: string
+  if (i > 0) base = root.slice(0, i)
+  else if (env.CLAUDE_CONFIG_DIR) base = norm(env.CLAUDE_CONFIG_DIR)
+  else base = `${norm(env.USERPROFILE || env.HOME || '')}/.claude`
+  return `${base}/plugins/data/codex-openai-codex/state`
+}
+
+export const CODEX_JOB_MAX_AGE_MS = 2 * 3600_000
+export const CODEX_FILE_MAX_AGE_MS = 3 * 3600_000
+
+// state.json（解析済み）の配列から、このセッションで実行中の Codex ジョブを拾う
+export function pickActiveCodexJobs(states: unknown[], sessionId: string, now: number): CodexJob[] {
+  const out: CodexJob[] = []
+  for (const st of states) {
+    const jobs = (st as any)?.jobs
+    if (!Array.isArray(jobs)) continue
+    for (const j of jobs) {
+      if (!j || typeof j !== 'object') continue
+      if (j.sessionId !== sessionId) continue
+      if (j.status !== 'running' && j.status !== 'queued') continue
+      const updatedAt = Date.parse(j.updatedAt)
+      if (!Number.isFinite(updatedAt) || now - updatedAt > CODEX_JOB_MAX_AGE_MS) continue
+      const started = Date.parse(j.startedAt ?? j.createdAt)
+      out.push({
+        id: String(j.id),
+        title: oneLine(String(j.title ?? 'Codex'), 30),
+        phase: String(j.phase ?? j.status),
+        startedAt: Number.isFinite(started) ? started : updatedAt,
+        updatedAt,
+      })
+    }
+  }
+  return out
 }

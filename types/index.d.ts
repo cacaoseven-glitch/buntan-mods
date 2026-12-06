@@ -38,6 +38,9 @@ declare module 'claude-code' {
   // メインの直近のツール呼び出し（ネズミの吹き出し用。tool.call で記録）
   export type MainActivity = { tool: string; detail: string; at: number }
 
+  // このセッションで頼んだ、実行中（running / queued）の Codex ジョブ（時刻は ms）
+  export type CodexJob = { id: string; title: string; phase: string; startedAt: number; updatedAt: number }
+
   interface PluginState {
     'buntan-mods': {
       enabled: Shaped<boolean>
@@ -49,6 +52,7 @@ declare module 'claude-code' {
       activity: Shaped<Record<string, ActivityEntry>>
       mainBusy: Shaped<boolean> // メインが作業中（prompt.submit で true、turn.complete / session.stop で false。帯のネズミが走るかの判定に使う）
       mainActivity: Shaped<MainActivity | null>
+      codex: Shaped<CodexJob[]> // Codex の実行中ジョブ（監視タイマーが書く。帯とパネルが読む）
     }
   }
 }

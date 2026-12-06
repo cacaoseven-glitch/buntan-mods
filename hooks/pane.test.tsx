@@ -3,6 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import {
   activityDetail,
   barRuns,
+  codexStateRoot,
   cardLayout,
   contextPercent,
   displayPluginName,
@@ -13,11 +14,12 @@ import {
   gradientColor,
   barCells,
   mcpServerOf,
+  pickActiveCodexJobs,
   pluginOf,
   remainingColor,
   remainingTokens,
 } from './usage'
-import { mouseFrame, mouseGround, mouseSays, mouseSaysCapped, mouseSvg, MOUSE_W } from './mouse'
+import { mouseFrame, mouseGround, mouseSays, mouseSaysCapped, mouseSaysWait, mouseSvg, MOUSE_W, withCodexLine } from './mouse'
 
 const PANE = {
   plugin: 'buntan-mods',
@@ -576,5 +578,165 @@ test('ペインに「いまの様子」は無く、4 エリアの見出しは出
   expect(await ui.find({ type: 'Text', text: /いまの様子/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: /\(o\.o \)/ })).toBeFalsy()
   for (const re of [/トークン・残りの使用量/, /分担Mods/, /使っているプラグイン/, /サブエージェント/]) await has(ui, re)
+  await ui.unmount()
+})
+
+// ---- Codex 待ち（ネズミが起きて待つ） ----
+const SID = 'sess-1'
+const cjob = (o: Record<string, unknown> = {}) => ({
+  id: 'task-1',
+  title: 'Codex Task',
+  status: 'running',
+  phase: 'running',
+  sessionId: SID,
+  createdAt: new Date(NOW - 60000).toISOString(),
+  startedAt: new Date(NOW - 45000).toISOString(),
+  updatedAt: new Date(NOW - 1000).toISOString(),
+  ...o,
+})
+// Codex プラグインの state.json（1 フォルダ）を fs と session.id のスタブで差し込む
+const stubCodex = ($: any, on: any, jobs: unknown[], sessionId = SID) => {
+  on('clock.every', () => ({ value: { cancel: () => {} } }))
+  on('session.id', () => ({ value: sessionId }))
+  on('env.get', () => ({ value: undefined }))
+  on('fs.list', () => ({ value: [{ name: 'proj-0123456789abcdef', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }] }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: NOW, isLink: false } }))
+  on('fs.read', () => ({ value: JSON.stringify({ version: 1, config: {}, jobs }) }))
+}
+const callCodex = ($: any) => $.tool.call({ tool: 'Agent', subagent_type: 'codex:codex-rescue', description: 'd', prompt: 'p' } as any)
+
+test('純関数：codexStateRoot は plugins より前を .claude とみなし、無ければ env から作る', () => {
+  expect(codexStateRoot('C:\\Users\\x\\.claude\\plugins\\cache\\my-mods\\buntan-mods\\0.11.0')).toBe(
+    'C:/Users/x/.claude/plugins/data/codex-openai-codex/state',
+  )
+  const mod = 'C:\\Users\\x\\.claude\\my-mods\\buntan-mods'
+  expect(codexStateRoot(mod, { CLAUDE_CONFIG_DIR: 'D:\\cfg\\' })).toBe('D:/cfg/plugins/data/codex-openai-codex/state')
+  expect(codexStateRoot(mod, { USERPROFILE: 'C:\\Users\\x' })).toBe('C:/Users/x/.claude/plugins/data/codex-openai-codex/state')
+  expect(codexStateRoot(mod, { HOME: '/home/x' })).toBe('/home/x/.claude/plugins/data/codex-openai-codex/state')
+})
+
+test('純関数：pickActiveCodexJobs は同じセッションの running / queued で 2 時間以内だけ拾う', () => {
+  const pick = (jobs: unknown[], sid = SID) => pickActiveCodexJobs([{ jobs }], sid, NOW)
+  expect(pick([cjob()]).map(j => j.id)).toEqual(['task-1'])
+  expect(pick([cjob()])[0]).toMatchObject({ title: 'Codex Task', phase: 'running', startedAt: NOW - 45000, updatedAt: NOW - 1000 })
+  expect(pick([cjob()], 'other')).toEqual([])
+  expect(pick([cjob({ sessionId: 'other' })])).toEqual([])
+  expect(pick([cjob({ status: 'completed' })])).toEqual([])
+  expect(pick([cjob({ status: 'failed' })])).toEqual([])
+  expect(pick([cjob({ updatedAt: new Date(NOW - 3 * 3600000).toISOString() })])).toEqual([])
+  expect(pick([cjob({ status: 'queued', phase: 'queued' })]).map(j => j.id)).toEqual(['task-1'])
+  expect(pickActiveCodexJobs([null, {}, { jobs: 5 }, { jobs: [null, 3] }], SID, NOW)).toEqual([])
+})
+
+test('純関数：mouseSvg("wait") は禁止要素なしで、アニメ（瞬き・足・点）を含み、run / sleep と違う。ASCII の wait も 12 桁・4 行', () => {
+  const forbidden = [/data:/i, /base64/i, /<image/i, /feImage/i, /foreignObject/i, /@font-face/i, /@import/i, /<script/i, /\son[a-z]+\s*=/i, /<text/i]
+  const wait = mouseSvg('wait')
+  expect(wait.startsWith('<svg') && wait.endsWith('</svg>')).toBe(true)
+  expect(wait.length).toBeLessThan(131072)
+  for (const re of forbidden) expect(re.test(wait), String(re)).toBe(false)
+  expect(/<animate|<animateTransform/.test(wait)).toBe(true)
+  expect(wait).toContain('viewBox="0 0 120 100"')
+  expect(wait).not.toBe(mouseSvg('run'))
+  expect(wait).not.toBe(mouseSvg('sleep'))
+  for (let f = 0; f < 3; f++) {
+    const rows = mouseFrame('wait', f)
+    expect(rows).toHaveLength(4)
+    for (const r of rows) {
+      expect(r).toHaveLength(MOUSE_W)
+      expect(/^[\x20-\x7e]*$/.test(r)).toBe(true)
+    }
+  }
+  expect(mouseFrame('wait', 0)[1]).toContain('(o.o )')
+})
+
+test('純関数：mouseSaysWait は 3 行以内、withCodexLine は余裕があるときだけ足す', () => {
+  const j = (i: number) => ({ id: `t${i}`, title: `Codex Task`, phase: 'running', startedAt: NOW - 143000, updatedAt: NOW })
+  expect(mouseSaysWait([j(1)], NOW)).toEqual(['Codex が作業中だチュー。起きて待ってるチュー！', '・Codex Task running（2分23秒）'])
+  expect(mouseSaysWait([j(1), j(2)], NOW)).toHaveLength(3)
+  const many = mouseSaysWait([j(1), j(2), j(3), j(4)], NOW)
+  expect(many).toHaveLength(3)
+  expect(many[2]).toBe('ほか 3 件')
+  expect(withCodexLine(['a'], [j(1)])).toEqual(['a', 'Codex も作業中だチュー（running）'])
+  expect(withCodexLine(['a', 'b', 'c'], [j(1)])).toEqual(['a', 'b', 'c'])
+  expect(withCodexLine(['a'], [])).toEqual(['a'])
+})
+
+test('帯：Codex が実行中なら起きて待つ（吹き出しにジョブ）。Codex が 0 件なら寝る', async ($, on) => {
+  setup($, on, { usage: USAGE })
+  stubCodex($, on, [cjob({ phase: 'verifying' })])
+  await start($)
+  const ui = await band($, 'desktop')
+  await callCodex($)
+  await mainDone($) // Codex を頼んだ呼び出し自体でメインは忙しくなるので、終わらせる
+  expect((await ui.find({ type: 'Svg' }))?.props?.alt).toBe('起きて待っているネズミ')
+  await has(ui, /Codex が作業中だチュー。起きて待ってるチュー！/)
+  await has(ui, /・Codex Task verifying（45秒）/)
+  expect(await ui.find({ type: 'Text', text: /おやすみ中/ })).toBeFalsy()
+  await ui.unmount()
+  const ui2 = await band($, 'terminal')
+  await has(ui2, /\(o\.o \)/)
+  await ui2.unmount()
+})
+
+test('帯：Codex のジョブが 0 件なら、Codex を頼んでも寝る', async ($, on) => {
+  setup($, on, { usage: USAGE })
+  stubCodex($, on, [])
+  await start($)
+  await callCodex($)
+  await mainDone($)
+  const ui = await band($, 'desktop')
+  expect((await ui.find({ type: 'Svg' }))?.props?.alt).toBe('寝ているネズミ')
+  await has(ui, /おやすみ中/)
+  await ui.unmount()
+})
+
+test('帯：別セッションの Codex ジョブは無視して寝る', async ($, on) => {
+  setup($, on, { usage: USAGE })
+  stubCodex($, on, [cjob()], 'other-session')
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'node ".../codex-companion.mjs" task --background x' } as any)
+  await mainDone($)
+  const ui = await band($, 'desktop')
+  expect((await ui.find({ type: 'Svg' }))?.props?.alt).toBe('寝ているネズミ')
+  await has(ui, /おやすみ中/)
+  await ui.unmount()
+
+})
+
+test('帯：Bash の codex-companion で監視が始まり、起きて待つ', async ($, on) => {
+  setup($, on, { usage: USAGE })
+  stubCodex($, on, [cjob({ status: 'queued', phase: 'queued' })])
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'node ".../codex-companion.mjs" task --background x' } as any)
+  await mainDone($)
+  const ui = await band($, 'desktop')
+  expect((await ui.find({ type: 'Svg' }))?.props?.alt).toBe('起きて待っているネズミ')
+  await ui.unmount()
+})
+
+test('帯：session.start で実行中の Codex があれば監視が始まる。Claude 側が忙しければ走り、Codex も作業中と出る', async ($, on) => {
+  setup($, on, { usage: USAGE })
+  stubCodex($, on, [cjob()])
+  await start($)
+  const ui = await band($, 'desktop')
+  expect((await ui.find({ type: 'Svg' }))?.props?.alt).toBe('起きて待っているネズミ')
+  await submit($)
+  expect((await ui.find({ type: 'Svg' }))?.props?.alt).toBe('走っているネズミ')
+  await has(ui, /考え中だチュー…/)
+  await has(ui, /Codex も作業中だチュー（running）/)
+  await mainDone($)
+  expect((await ui.find({ type: 'Svg' }))?.props?.alt).toBe('起きて待っているネズミ')
+  await ui.unmount()
+})
+
+test('パネル：Codex 実行中 1件 と、ジョブの題名・phase・経過が出る', async ($, on) => {
+  setup($, on, { usage: USAGE })
+  stubCodex($, on, [cjob({ phase: 'verifying' })])
+  await start($)
+  await callCodex($)
+  const ui = await mount($, 'desktop')
+  await has(ui, /Codex 実行中 1件/)
+  await has(ui, /⚙ Codex Task/)
+  await has(ui, /verifying ・ 45秒/)
   await ui.unmount()
 })

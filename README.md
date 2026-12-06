@@ -35,6 +35,7 @@ claude plugin install buntan-mods --marketplace cacaoseven-glitch/buntan-mods
 ### 入力欄の上のネズミ
 
 - 作業中：ネズミが走り、何をしているかを吹き出しで話します（例：「register.tsx を読んでるチュー！」）。
+- Codex に渡した作業を待っている間は、起きて待ちます。
 - 終わったら：丸まって寝ます。
 - デスクトップアプリなどでは SVG のアニメーション、ターミナルでは文字のネズミで表示します。
 

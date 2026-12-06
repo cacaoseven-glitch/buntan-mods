@@ -1,4 +1,4 @@
-import type { ActivityEntry, AgentSnap } from 'claude-code'
+import type { ActivityEntry, AgentSnap, CodexJob } from 'claude-code'
 import type { Job, PluginUse } from '../types'
 import {
   barRuns,
@@ -51,6 +51,7 @@ export type DashboardData = {
   finished: AgentSnap[] // 完了したサブエージェントのスナップショット
   activity: Record<string, ActivityEntry> // 担当ごとの直近の作業
   commands: { source: string; plugin?: string }[] | null
+  codex: CodexJob[] // Codex の実行中ジョブ
   pluginUse: PluginUse
   enabled: boolean
   main: string
@@ -350,6 +351,13 @@ const agentArea = (U: UI, d: DashboardData) => {
           )}
           {summaryLine(U, a, w)}
           <U.Text dimColor wrap="truncate-end">  {metaLine(a, formatElapsed(Math.max(0, d.now - a.startTime)))}</U.Text>
+        </U.Box>
+      ))}
+      {(d.codex ?? []).length > 0 && <U.Text bold>{`▸ Codex 実行中 ${d.codex.length}件`}</U.Text>}
+      {(d.codex ?? []).map(j => (
+        <U.Box flexDirection="column">
+          <U.Text color="yellow" wrap="truncate-end">⚙ {clipWidth(j.title, w - 2)}</U.Text>
+          <U.Text dimColor wrap="truncate-end">{`  ${j.phase} ・ ${formatElapsed(Math.max(0, d.now - j.startedAt))}`}</U.Text>
         </U.Box>
       ))}
       <U.Text bold>▸ 完了 {finished.length}件</U.Text>
