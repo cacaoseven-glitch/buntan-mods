@@ -5,6 +5,16 @@ export type Job = {
   state: 'running' | 'done' | 'failed'
 }
 
+export type MainTurn = {
+  id: string
+  description: string
+  startTime: number
+  endTime?: number
+  toolCount: number
+  lastTool?: string
+  status: 'running' | 'completed' | 'failed'
+}
+
 export type PluginUse = Record<string, { skill: number; agent: number; mcp: number }>
 
 declare module 'claude-code' {
@@ -53,6 +63,7 @@ declare module 'claude-code' {
       mainBusy: Shaped<boolean> // メインが作業中（prompt.submit で true、turn.complete / session.stop で false。帯のネズミが走るかの判定に使う）
       mainActivity: Shaped<MainActivity | null>
       inUse: Shaped<Record<string, number>> // プラグインごとの呼び出し中の数（tool.call の前後で増減。パネルの黄色表示用）
+      mainTurns: Shaped<MainTurn[]> // メインの 1 ターン（prompt.submit から turn.complete まで）の履歴。最新 30 件
       codex: Shaped<CodexJob[]> // Codex の実行中ジョブ（監視タイマーが書く。帯とパネルが読む）
     }
   }

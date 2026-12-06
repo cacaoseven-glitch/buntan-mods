@@ -1,5 +1,5 @@
 import type { ActivityEntry, AgentSnap, CodexJob } from 'claude-code'
-import type { Job, PluginUse } from '../types'
+import type { Job, MainTurn, PluginUse } from '../types'
 import {
   barRuns,
   cardLayout,
@@ -57,6 +57,7 @@ export type DashboardData = {
   main: string
   mainBusy?: boolean // メインが作業中なら「メイン：…」を黄色に
   jobs: Job[]
+  mainTurns?: MainTurn[] // メインの 1 ターンごとの履歴（running は出さない）
   agentDefs: readonly { label: string; agent: string; model: string }[]
   who: (agent: string) => string
 }
@@ -327,6 +328,9 @@ const summaryLine = (U: UI, a: AgentLike, w: number) =>
     <U.Text dimColor wrap="truncate-end">  要約：{clipWidth(oneLine(a.label, 120), w - 6)}</U.Text>
   ) : null
 
+// 担当の型は 'buntan-mods:coder' の形で来ることがある。d.who には前置きを外した名前を渡す
+const kindOf = (t: string) => t.replace(/^buntan-mods:/, '')
+
 const agentArea = (U: UI, d: DashboardData) => {
   const snaps = d.finished ?? []
   if (d.agents === null && snaps.length === 0)
@@ -352,75 +356,132 @@ const agentArea = (U: UI, d: DashboardData) => {
   const liveIds = new Set(live.map(a => a.id))
   const all: AgentLike[] = [...live, ...snaps.filter(s => !liveIds.has(s.id))]
   const running = all.filter(a => RUNNING.includes(a.status))
-  const finished = all.filter(a => FINISHED.includes(a.status)).sort((a, b) => b.startTime - a.startTime)
+  const finished = all.filter(a => FINISHED.includes(a.status))
   const cost = all.reduce((n, a) => n + (a.cost?.usd ?? 0), 0)
   const tokens = all.reduce((n, a) => n + a.tokenCount, 0)
   const ages = running.map(a => Math.max(0, d.now - a.startTime))
   const longest = ages.length ? Math.max(...ages) : 0
   const sum = ages.reduce((n, x) => n + x, 0)
-  const { cardWidth, stacked } = cardLayout(d.bodyColumns, 3)
-  const mini = (color: string, title: string, big: string, small?: string) =>
-    card(
-      U,
-      cardWidth,
-      color,
-      <>
-        <U.Text dimColor wrap="truncate-end">{title}</U.Text>
-        <U.Text bold wrap="truncate-end">{big}</U.Text>
-        <U.Text dimColor wrap="truncate-end">{small ?? ' '}</U.Text>
-      </>,
-    )
-  const cards = [
-    mini(FRAME_AGENT[0], '料金（目安）', `≈$${cost.toFixed(2)}`, '概算'),
-    mini(FRAME_AGENT[1], 'トークン', `${formatK(tokens)} / ${all.length}体`),
-    mini(
-      FRAME_AGENT[2],
-      '経過時間',
-      running.length ? formatElapsed(longest) : '—',
-      running.length ? `延べ ${formatElapsed(sum)}` : '—',
+  const codex = d.codex ?? []
+  const nRun = running.length + codex.length
+  const { cardWidth, stacked } = cardLayout(d.bodyColumns, Math.max(1, nRun))
+  const full = cardLayout(d.bodyColumns, 1)
+  const ago = (t: number) => formatElapsed(Math.max(0, d.now - t))
+  // オレンジ：いま動いている担当 1 体につき 1 枚（Codex も同じ）
+  const runCards: any[] = [
+    ...running.map(a => {
+      const cur = act[a.id]
+      return card(
+        U,
+        cardWidth,
+        FRAME_AGENT[0],
+        <>
+          <U.Text bold color="yellow" wrap="truncate-end">{d.who(kindOf(a.type))}</U.Text>
+          <U.Text wrap="truncate-end">≈${(a.cost?.usd ?? 0).toFixed(2)}</U.Text>
+          <U.Text wrap="truncate-end">{cur ? `いま：${`${cur.tool} ${cur.detail}`.trim()}` : a.description}</U.Text>
+          <U.Text dimColor wrap="truncate-end">{ago(a.startTime)}</U.Text>
+        </>,
+      )
+    }),
+    ...codex.map(j =>
+      card(
+        U,
+        cardWidth,
+        FRAME_AGENT[0],
+        <>
+          <U.Text bold color="yellow" wrap="truncate-end">担当：Codex</U.Text>
+          <U.Text wrap="truncate-end">{j.title}</U.Text>
+          <U.Text wrap="truncate-end">{j.phase}</U.Text>
+          <U.Text dimColor wrap="truncate-end">{ago(j.startedAt)}</U.Text>
+        </>,
+      ),
     ),
   ]
-  // 完了欄の件数：ペインの縦幅に収まるぶん（1 体 2 行）。固定部分はおよそ 40 行と見積もり、最低 3 件
-  const room = Math.max(3, Math.floor((d.rows - 40 - running.length * 3) / 3))
-  const shown = finished.slice(0, room)
+  if (runCards.length === 0)
+    runCards.push(card(U, cardWidth, FRAME_AGENT[0], <U.Text dimColor wrap="truncate-end">動いている担当はいません</U.Text>))
+  // 青：実行中の件数（サブエージェント + Codex）
+  const noData = d.agents === null && codex.length === 0
+  const countLines: any[] = [<U.Text bold wrap="truncate-end">{noData ? NO_DATA : `実行中 ${nRun}件`}</U.Text>]
+  if (!noData && nRun > 0)
+    countLines.push(<U.Text dimColor wrap="truncate-end">サブエージェント {running.length}件 ・ Codex {codex.length}件</U.Text>)
+  const countCard = card(U, full.cardWidth, FRAME_AGENT[1], <U.Box flexDirection="column">{countLines}</U.Box>)
+  // 紫：料金・トークン・時間
+  const sumCard = card(
+    U,
+    full.cardWidth,
+    FRAME_AGENT[2],
+    <>
+      <U.Text wrap="truncate-end">料金（目安） ≈${cost.toFixed(2)}（概算）</U.Text>
+      <U.Text wrap="truncate-end">トークン {formatK(tokens)} ・ {all.length}体</U.Text>
+      <U.Text wrap="truncate-end">
+        {running.length ? `経過時間 最長 ${formatElapsed(longest)} ・ 延べ ${formatElapsed(sum)}` : '経過時間 —'}
+      </U.Text>
+    </>,
+  )
+  // 履歴：担当（type）ごとに、いちばん新しい完了の順。メインの完了したターンも「main」のグループとして混ぜる
+  type Entry = { key: string; at: number; agent?: AgentLike; main?: MainTurn }
+  const MAIN_KEY = ' main'
+  const entries: Entry[] = [
+    ...finished.map(a => ({ key: kindOf(a.type), at: a.endTime ?? a.startTime, agent: a })),
+    ...(d.mainTurns ?? [])
+      .filter(m => m.status === 'completed' || m.status === 'failed')
+      .map(m => ({ key: MAIN_KEY, at: m.endTime ?? m.startTime, main: m })),
+  ]
+  entries.sort((a, b) => b.at - a.at)
+  // ペインの縦幅に収まるぶん（1 体 2〜3 行）。固定部分はおよそ 40 行と見積もり、最低 3 件
+  const room = Math.max(3, Math.floor((d.rows - 40 - nRun * 3) / 3))
+  const shown = entries.slice(0, room)
+  const groups: { key: string; items: Entry[] }[] = []
+  for (const en of shown) {
+    let g = groups.find(x => x.key === en.key)
+    if (!g) groups.push((g = { key: en.key, items: [] }))
+    g.items.push(en)
+  }
   const w = Math.max(10, d.bodyColumns - 2)
+  const mainLine = (m: MainTurn) =>
+    clipWidth(
+      `  ツール ${m.toolCount} 回 ・ ${formatElapsed((m.endTime ?? m.startTime) - m.startTime)}${m.lastTool ? ` ・ 最後：${m.lastTool}` : ''}`,
+      w,
+    )
   return (
     <U.Box flexDirection="column">
       {heading(U, 'サブエージェント')}
-      {row(U, cards, stacked)}
-      <U.Text bold>▸ 実行中 {running.length}件</U.Text>
-      {running.length === 0 && <U.Text dimColor>{d.agents === null ? NO_DATA : 'なし'}</U.Text>}
-      {running.map(a => (
+      {row(U, runCards, stacked)}
+      {countCard}
+      {sumCard}
+      <U.Text bold>▸ 担当者別の履歴 {entries.length}件</U.Text>
+      {entries.length === 0 && <U.Text dimColor>なし</U.Text>}
+      {groups.map(g => (
         <U.Box flexDirection="column">
-          <U.Text color="yellow" wrap="truncate-end">▶ {clipWidth(a.description, w - 2)}</U.Text>
-          {act[a.id] && (
-            <U.Text color="#facc15" wrap="truncate-end">
-              {'  '}いま：{`${act[a.id]!.tool} ${act[a.id]!.detail}`.trim()}（{formatElapsed(Math.max(0, d.now - act[a.id]!.at))}前）
-            </U.Text>
-          )}
-          {summaryLine(U, a, w)}
-          <U.Text dimColor wrap="truncate-end">  {metaLine(a, formatElapsed(Math.max(0, d.now - a.startTime)))}</U.Text>
-        </U.Box>
-      ))}
-      {(d.codex ?? []).length > 0 && <U.Text bold>{`▸ Codex 実行中 ${d.codex.length}件`}</U.Text>}
-      {(d.codex ?? []).map(j => (
-        <U.Box flexDirection="column">
-          <U.Text color="yellow" wrap="truncate-end">⚙ {clipWidth(j.title, w - 2)}</U.Text>
-          <U.Text dimColor wrap="truncate-end">{`  ${j.phase} ・ ${formatElapsed(Math.max(0, d.now - j.startedAt))}`}</U.Text>
-        </U.Box>
-      ))}
-      <U.Text bold>▸ 完了 {finished.length}件</U.Text>
-      {finished.length === 0 && <U.Text dimColor>なし</U.Text>}
-      {shown.map(a => (
-        <U.Box flexDirection="column">
-          <U.Text wrap="truncate-end">
-            {a.status === 'completed' ? <U.Text color="green">✓</U.Text> : <U.Text color="red">✗</U.Text>} {clipWidth(a.description, w - 2)}
+          <U.Text bold wrap="truncate-end">
+            {g.key === MAIN_KEY ? `メイン（${d.main}）` : d.who(g.key)} {entries.filter(x => x.key === g.key).length}件
           </U.Text>
-          {summaryLine(U, a, w)}
-          <U.Text dimColor wrap="truncate-end">  {metaLine(a, finishedLast(a))}</U.Text>
+          {g.items.map(en => {
+            const a = en.agent
+            const m = en.main
+            if (m)
+              return (
+                <U.Box flexDirection="column">
+                  <U.Text wrap="truncate-end">
+                    {m.status === 'completed' ? <U.Text color="green">✓</U.Text> : <U.Text color="red">✗</U.Text>} {clipWidth(m.description, w - 2)}
+                  </U.Text>
+                  <U.Text dimColor wrap="truncate-end">{mainLine(m)}</U.Text>
+                </U.Box>
+              )
+            if (!a) return null
+            return (
+              <U.Box flexDirection="column">
+                <U.Text wrap="truncate-end">
+                  {a.status === 'completed' ? <U.Text color="green">✓</U.Text> : <U.Text color="red">✗</U.Text>} {clipWidth(a.description, w - 2)}
+                </U.Text>
+                {summaryLine(U, a, w)}
+                <U.Text dimColor wrap="truncate-end">  {metaLine(a, finishedLast(a))}</U.Text>
+              </U.Box>
+            )
+          })}
         </U.Box>
       ))}
-      {finished.length > shown.length && <U.Text dimColor>ほか {finished.length - shown.length} 件</U.Text>}
+      {entries.length > shown.length && <U.Text dimColor>ほか {entries.length - shown.length} 件</U.Text>}
     </U.Box>
   )
 }

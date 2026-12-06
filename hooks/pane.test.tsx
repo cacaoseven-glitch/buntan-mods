@@ -133,7 +133,7 @@ test('サブエージェント：実行中・完了・料金・トークン', as
   setup($, on, { usage: USAGE, agents: [agent({}), agent({ id: 'a2', description: '調査', status: 'completed', startTime: NOW - 9000 })] })
   await start($)
   const ui = await mount($, 'desktop')
-  for (const re of [/実行中 1件/, /完了 1件/, /テスト実行/, /≈\$1\.08/, /^≈\$/, /154\.9k/, /2分23秒/]) await has(ui, re)
+  for (const re of [/実行中 1件/, /担当者別の履歴 1件/, /テスト実行/, /≈\$1\.08/, /^≈\$/, /154\.9k/, /2分23秒/]) await has(ui, re)
   await ui.unmount()
 })
 
@@ -143,6 +143,42 @@ test('サブエージェントが空なら「なし」', async ($, on) => {
   const ui = await mount($, 'desktop')
   await has(ui, /^なし$/)
   await has(ui, /実行中 0件/)
+  await ui.unmount()
+})
+
+test('サブエージェント：実行中 2 体でオレンジのカードが 2 枚、担当名と「いま：」が出る', async ($, on) => {
+  setup($, on, {
+    usage: USAGE,
+    agents: [agent({ id: 'r1' }), agent({ id: 'r2', type: 'buntan-mods:scout', description: '調査' })],
+  })
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'r1' } as any)
+  await $.tool.call({ tool: 'Grep', pattern: 'foo', agentId: 'r2' } as any)
+  const ui = await mount($, 'desktop')
+  await has(ui, /実行中 2件/)
+  const who = await ui.findAll({ type: 'Text', text: /^担当：(coder|scout)/ })
+  expect(who.length).toBe(2)
+  await has(ui, /^担当：coder/)
+  await has(ui, /^担当：scout/)
+  await has(ui, /^いま：Bash ls$/)
+  await has(ui, /^いま：Grep foo$/)
+  await ui.unmount()
+})
+
+test('サブエージェント：完了が 2 種類の担当にまたがると、担当ごとの見出しが出る', async ($, on) => {
+  setup($, on, {
+    usage: USAGE,
+    agents: [
+      agent({ id: 'f1', description: '実装A', status: 'completed' }),
+      agent({ id: 'f2', description: '実装B', status: 'completed', startTime: NOW - 5000 }),
+      agent({ id: 'f3', description: '調査C', status: 'completed', type: 'buntan-mods:scout', startTime: NOW - 9000 }),
+    ],
+  })
+  await start($)
+  const ui = await mount($, 'desktop')
+  await has(ui, /担当者別の履歴 3件/)
+  await has(ui, /^担当：coder.* 2件$/)
+  await has(ui, /^担当：scout.* 1件$/)
   await ui.unmount()
 })
 
@@ -295,7 +331,7 @@ test('turn.complete で finishedAtom に残り、agent.list が空でも「完�
   // 以降 agent.list が空になっても完了欄に残る
   opts.agents = [] // setup の agent.list は呼ぶたびに opts を読む
   const ui = await mount($, 'desktop')
-  for (const re of [/完了 1件/, /実装/, /2分23秒/, /≈\$0\.54/]) await has(ui, re)
+  for (const re of [/担当者別の履歴 1件/, /実装/, /2分23秒/, /≈\$0\.54/]) await has(ui, re)
   await ui.unmount()
 })
 
@@ -311,8 +347,7 @@ test('agentId 付きの tool.call で「いま：」と「要約：」が出る'
   await start($)
   await $.tool.call({ tool: 'Bash', command: 'claude plugin test x', agentId: ACT_ID } as any)
   const ui = await mount($, 'desktop')
-  await has(ui, /いま：Bash claude plugin test x（0秒前）/)
-  await has(ui, /要約：型定義を確認中/)
+  await has(ui, /いま：Bash claude plugin test x/)
   await ui.unmount()
 })
 
@@ -321,7 +356,7 @@ test('メインの tool.call（agentId なし）では「いま：」が出な�
   await start($)
   await $.tool.call({ tool: 'Bash', command: 'ls' })
   const ui = await mount($, 'desktop')
-  await has(ui, /要約：型定義を確認中/)
+  await has(ui, /^テスト実行$/)
   expect(await ui.find({ type: 'Text', text: /いま：/ })).toBeFalsy()
   await ui.unmount()
 })
@@ -335,7 +370,7 @@ test('完了した担当に「ツール N 回」と要約が出る', async ($, o
   await $.turn.complete({ agentId: 'z2', reason: 'answer', answer: 'ok', durationMs: 1, isAborted: false, turnId: 't' } as any)
   opts.agents = []
   const ui = await mount($, 'desktop')
-  for (const re of [/完了 1件/, /要約：最後にテストを通した/, /ツール 2 回/]) await has(ui, re)
+  for (const re of [/担当者別の履歴 1件/, /要約：最後にテストを通した/, /ツール 2 回/]) await has(ui, re)
   await ui.unmount()
 })
 
@@ -406,7 +441,9 @@ test('純関数：barRuns は合計が width で、色の連なりが少ない',
   const half = barRuns(50, 20)
   expect(half.filter(r => r.filled).reduce((n, r) => n + r.len, 0)).toBe(10)
   expect(half[half.length - 1]!.filled).toBe(false)
-  expect(half[0]!.color).toBe('#22c55e')
+  expect(half[0]!.color).toBe('#ef4444') // 左端は赤
+  const full = barRuns(100, 20)
+  expect(full[full.length - 1]!.color).toBe('#22c55e') // 100% の右端は緑
 })
 
 test('純関数：remainingColor・cardLayout・pluginOf・mcpServerOf', () => {
@@ -784,14 +821,39 @@ test('帯：session.start で実行中の Codex があれば監視が始まる�
   await ui.unmount()
 })
 
-test('パネル：Codex 実行中 1件 と、ジョブの題名・phase・経過が出る', async ($, on) => {
+test('パネル：Codex のカードに、担当・題名・phase・経過が出る', async ($, on) => {
   setup($, on, { usage: USAGE })
   stubCodex($, on, [cjob({ phase: 'verifying' })])
   await start($)
   await callCodex($)
   const ui = await mount($, 'desktop')
-  await has(ui, /Codex 実行中 1件/)
-  await has(ui, /⚙ Codex Task/)
-  await has(ui, /verifying ・ 45秒/)
+  await has(ui, /実行中 1件/)
+  await has(ui, /サブエージェント 0件 ・ Codex 1件/)
+  await has(ui, /^担当：Codex$/)
+  await has(ui, /^Codex Task$/)
+  await has(ui, /^verifying$/)
+  await has(ui, /^45秒$/)
+  await ui.unmount()
+})
+
+// ---- メインの履歴 ----
+test('担当者別の履歴：メインの完了・失敗のターンが「メイン（」の見出しで出て、running は出ない', async ($, on) => {
+  setup($, on, { usage: USAGE })
+  await start($)
+  await $.prompt.submit({ text: '完了するターン' } as any)
+  await $.tool.call({ tool: 'Read', file_path: 'C:\a\b.ts' } as any)
+  await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
+  await mainDone($)
+  await $.prompt.submit({ text: '失敗するターン' } as any)
+  await $.turn.complete({ reason: 'aborted', answer: '', durationMs: 1, isAborted: true, turnId: 't' } as any)
+  await $.prompt.submit({ text: '走っているターン' } as any)
+  const ui = await mount($, 'desktop')
+  await has(ui, /^メイン（Fable 5\.2） 2件$/)
+  await has(ui, /担当者別の履歴 2件/)
+  await has(ui, /完了するターン/)
+  await has(ui, /失敗するターン/)
+  await has(ui, /ツール 2 回 ・ 0秒 ・ 最後：Bash ls/)
+  await has(ui, /ツール 0 回/)
+  expect(await ui.find({ type: 'Text', text: /走っているターン/ })).toBeFalsy()
   await ui.unmount()
 })

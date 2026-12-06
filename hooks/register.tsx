@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type { ActivityEntry, AgentSnap, CodexJob, Register, UsageSnap } from 'claude-code'
-import type { Job, PluginUse } from '../types'
+import type { Job, MainTurn, PluginUse } from '../types'
 import { renderDashboard, RUNNING } from './dashboard'
 import { mouseFrame, mouseSaysCapped, mouseSaysWait, mouseSvg, withCodexLine } from './mouse'
 import type { MainActivity, RunningAgent } from './mouse'
@@ -68,6 +68,12 @@ const mainActivityAtom = atom({ plugin: 'buntan-mods', key: 'mainActivity' } as 
 // Codex の実行中ジョブ（監視タイマーが書く。帯のネズミが「起きて待つ」かの判定とパネルに使う）
 // プラグインごとの呼び出し中の数（スキル・担当・MCP。tool.call の前で +1、終わったら -1）
 const inUseAtom = atom({ plugin: 'buntan-mods', key: 'inUse' } as const, {}, { shape: 'inUse-1' })
+
+// メインの 1 ターンごとの履歴（prompt.submit で足し、tool.call で数え、turn.complete / session.stop で閉じる。最新 30 件）
+const mainTurnsAtom = atom({ plugin: 'buntan-mods', key: 'mainTurns' } as const, [], { shape: 'mainTurns-1' })
+// 走っている（running の）メインのターンを閉じる
+const closeMainTurns = (list: MainTurn[], endTime: number, status: 'completed' | 'failed'): MainTurn[] =>
+  list.map(t => (t.status === 'running' ? { ...t, endTime, status } : t))
 
 const codexAtom = atom({ plugin: 'buntan-mods', key: 'codex' } as const, [], { shape: 'codex-1' })
 
@@ -310,6 +316,19 @@ export const register: Register = on => {
     } catch {
       // 絵が動かなくても続ける
     }
+    // メインの履歴：1 ターン 1 件（失敗してもメッセージは送る）。description は役割分担の注入より前の元の文
+    try {
+      const now = (await $.clock.now()) as number
+      const description = oneLine(e.text, 120)
+      await update($, mainTurnsAtom, (list: MainTurn[]) =>
+        [
+          ...closeMainTurns(list, now, 'failed'),
+          { id: `main-${now}`, description, startTime: now, toolCount: 0, status: 'running' as const },
+        ].slice(-30),
+      )
+    } catch {
+      // 記録できなくても続ける
+    }
     const enabled = await read($, enabledAtom)
     showStatus($, enabled)
     if (enabled && !isInjected) {
@@ -342,6 +361,13 @@ ${ROLES}
     try {
       await update($, mainBusyAtom, () => false)
       await update($, mainActivityAtom, () => null)
+    } catch {
+      // 素通し
+    }
+    // 走っているメインのターンがあれば failed で閉じる
+    try {
+      const now = (await $.clock.now()) as number
+      await update($, mainTurnsAtom, (list: MainTurn[]) => closeMainTurns(list, now, 'failed'))
     } catch {
       // 素通し
     }
@@ -529,6 +555,14 @@ ${ROLES}
       } catch {
         // 絵が動かなくても続ける
       }
+      // メインの履歴：走っている 1 件を閉じる（answer なら completed、それ以外は failed）
+      try {
+        const endTime = (await $.clock.now()) as number
+        const status = e.reason === 'answer' ? 'completed' : 'failed'
+        await update($, mainTurnsAtom, (list: MainTurn[]) => closeMainTurns(list, endTime, status))
+      } catch {
+        // 記録できなくても続ける
+      }
     }
     return res
   })
@@ -588,6 +622,19 @@ ${ROLES}
     } catch {
       // 記録できなくても素通し
     }
+    // メインの履歴：走っている 1 件のツール回数と最後のツールを更新
+    try {
+      const x = e as any
+      if (typeof x.agentId !== 'string') {
+        const tool = typeof x.tool === 'string' && x.tool.startsWith('mcp__') ? 'MCP' : String(x.tool)
+        const lastTool = `${tool} ${activityDetail(x)}`.trim()
+        await update($, mainTurnsAtom, (list: MainTurn[]) =>
+          list.map(t => (t.status === 'running' ? { ...t, toolCount: t.toolCount + 1, lastTool } : t)),
+        )
+      }
+    } catch {
+      // 記録できなくても素通し
+    }
     // Codex に渡した（担当の呼び出し / codex-companion の実行）なら、ジョブの監視を始める
     try {
       if (isCodexCall(e as any)) await startCodexWatch($)
@@ -614,7 +661,7 @@ ${ROLES}
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const U = $.ui.resolve(e)
-    const [enabled, jobs, pluginUse, usage, finished, activity, codex, inUse, mainBusy] = await Promise.all([
+    const [enabled, jobs, pluginUse, usage, finished, activity, codex, inUse, mainBusy, mainTurns] = await Promise.all([
       read($, enabledAtom),
       read($, jobsAtom),
       read($, pluginUseAtom),
@@ -624,6 +671,7 @@ ${ROLES}
       read($, codexAtom),
       read($, inUseAtom),
       read($, mainBusyAtom),
+      read($, mainTurnsAtom),
     ])
     await read($, tickAtom) // 再描画の合図
     const main = (await tryGet(async () => await $.session.model())) || 'メイン'
@@ -655,6 +703,7 @@ ${ROLES}
       enabled,
       main,
       jobs,
+      mainTurns,
       agentDefs: AGENTS,
       who: a => who(a),
     })

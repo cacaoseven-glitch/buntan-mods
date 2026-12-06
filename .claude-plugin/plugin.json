@@ -1,6 +1,6 @@
 {
   "name": "buntan-mods",
-  "version": "0.12.1",
+  "version": "0.14.0",
   "description": "分担Mods：考える・指示はメイン、調べる／コードを書く／確かめるは scout・coder・coder-pro・verifier に、足りる中でいちばん安いモデルへ分担する",
   "author": { "name": "cacaoseven-glitch" },
   "license": "MIT",

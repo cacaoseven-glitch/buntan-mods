@@ -121,7 +121,7 @@ export function barCells(percent: number, width: number, text: string): { ch: st
     const isFilled = i < filled
     return {
       ch: i >= start && i < start + t.length ? t[i - start]! : ' ',
-      bg: isFilled ? gradientColor(width > 1 ? i / (width - 1) : 0) : BAR_EMPTY_BG,
+      bg: isFilled ? gradientColor(width > 1 ? 1 - i / (width - 1) : 0) : BAR_EMPTY_BG,
       fg: isFilled ? BAR_FILLED_FG : BAR_EMPTY_FG,
     }
   })
@@ -200,7 +200,7 @@ export function localClock(iso: string | undefined, withDate: boolean): string |
 
 const BUCKETS = 6
 
-// バー 1 本を「色ごとの連なり」に分ける。左から round(left/100*width) 桁が埋まり（位置のグラデーションを 6 段に丸める）、
+// バー 1 本を「色ごとの連なり」に分ける。左から round(left/100*width) 桁が埋まり（位置のグラデーション 赤→緑 を 6 段に丸める）、
 // 残りは空き色 1 つ。戻り値の len の合計は常に width
 export function barRuns(left: number, width: number): { color: string; len: number; filled: boolean }[] {
   const w = Math.max(1, Math.floor(width))
@@ -208,7 +208,8 @@ export function barRuns(left: number, width: number): { color: string; len: numb
   const filled = Math.round((p / 100) * w)
   const runs: { color: string; len: number; filled: boolean }[] = []
   for (let i = 0; i < filled; i++) {
-    const t = w > 1 ? i / (w - 1) : 0
+    // 左端（0%）が赤、右端（100%）が緑。残りが多いほど緑まで伸びる
+    const t = w > 1 ? 1 - i / (w - 1) : 0
     const color = gradientColor(Math.min(BUCKETS - 1, Math.floor(t * BUCKETS)) / (BUCKETS - 1))
     const last = runs[runs.length - 1]
     if (last && last.color === color) last.len++
