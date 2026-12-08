@@ -857,3 +857,23 @@ test('担当者別の履歴：メインの完了・失敗のターンが「メ�
   expect(await ui.find({ type: 'Text', text: /走っているターン/ })).toBeFalsy()
   await ui.unmount()
 })
+
+test('帯：ターンを終えて自分の裏の作業待ち（waiting・taskStatus completed）の担当は実行中に数えない', async ($, on) => {
+  setup($, on, { usage: USAGE, agents: [agent({ id: 'w1', description: '睡眠計測', status: 'waiting', taskStatus: 'completed' })] })
+  await start($)
+  const ui = await band($, 'desktop')
+  await has(ui, /おやすみ中/)
+  expect(await ui.find({ type: 'Text', text: /▶ 担当/ })).toBeFalsy()
+  await ui.unmount()
+  const pane = await mount($, 'desktop')
+  await has(pane, /実行中 0件/)
+  await pane.unmount()
+})
+
+test('帯：ターンの途中で待っている（waiting・taskStatus running）担当は実行中のまま', async ($, on) => {
+  setup($, on, { usage: USAGE, agents: [agent({ id: 'w2', description: '承認待ち', status: 'waiting', taskStatus: 'running' })] })
+  await start($)
+  const ui = await band($, 'desktop')
+  await has(ui, /▶ 担当：coder（Sonnet 5\.5）「承認待ち」/)
+  await ui.unmount()
+})

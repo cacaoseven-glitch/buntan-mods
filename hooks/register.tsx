@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { ActivityEntry, AgentSnap, CodexJob, Register, UsageSnap } from 'claude-code'
 import type { Job, MainTurn, PluginUse } from '../types'
-import { renderDashboard, RUNNING } from './dashboard'
+import { renderDashboard, isActive } from './dashboard'
 import { mouseFrame, mouseSaysCapped, mouseSaysWait, mouseSvg, withCodexLine } from './mouse'
 import type { MainActivity, RunningAgent } from './mouse'
 import { activityDetail, clipWidth, CODEX_FILE_MAX_AGE_MS, codexStateRoot, describeUsage, formatUsage, mcpServerOf, oneLine, pickActiveCodexJobs, pluginOf } from './usage'
@@ -85,7 +85,7 @@ const ensureTicker = ($: any) => {
     tickTimer = $.clock.every(5000, async () => {
       try {
         const list = await $.agent.list()
-        if (!list.some((a: any) => RUNNING.includes(a.status))) {
+        if (!list.some((a: any) => isActive(a))) {
           tickTimer?.cancel()
           tickTimer = undefined
           return
@@ -410,7 +410,7 @@ ${ROLES}
     const runs: { agent: string; task: string; id?: string }[] =
       agents !== null
         ? agents
-            .filter(a => RUNNING.includes(a.status))
+            .filter(a => isActive(a))
             .map(a => ({ agent: String(a.type ?? '').replace(/^buntan-mods:/, ''), task: String(a.description ?? ''), id: a.id }))
         : jobs.filter(j => j.state === 'running').map(j => ({ agent: j.agent, task: j.task }))
     const busy = !!e.props.isWorking || mainBusy || runs.length > 0
@@ -678,12 +678,12 @@ ${ROLES}
     const agents = await tryGet(async () => (await $.agent.list()) as any[])
     const commands = await tryGet(async () => await $.command.list())
     const now = (await tryGet(async () => await $.clock.now())) ?? Date.now()
-    const agentsRunning = !!agents?.some(a => RUNNING.includes(a.status))
+    const agentsRunning = !!agents?.some(a => isActive(a))
     if (agentsRunning) ensureTicker($)
     // いま使っているプラグイン：呼び出し中のもの・実行中の担当・実行中の Codex
     const activePlugins = new Set(Object.keys(inUse).filter(k => (inUse[k] ?? 0) > 0))
     for (const a of agents ?? []) {
-      const p = RUNNING.includes(a.status) ? pluginOf(typeof a.type === 'string' ? a.type : undefined) : undefined
+      const p = isActive(a) ? pluginOf(typeof a.type === 'string' ? a.type : undefined) : undefined
       if (p) activePlugins.add(p)
     }
     if (codex.length > 0) activePlugins.add('codex')

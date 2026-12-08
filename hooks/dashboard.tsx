@@ -68,6 +68,10 @@ const leftOf = (used: number) => Math.max(0, Math.min(100, Math.round((100 - use
 const pctText = (left: number) => `${Math.round(left)}%`
 
 export const RUNNING = ['running', 'pending', 'waiting']
+// 実行中か：waiting は「自分の裏の作業・承認・Agent 呼び出し待ち」。ターンを終えた担当（taskStatus completed）が
+// 裏の作業を抱えているだけなら、もう何もしていないので実行中に数えない
+export const isActive = (a: { status?: string; taskStatus?: string }) =>
+  RUNNING.includes(a.status as string) && !(a.status === 'waiting' && a.taskStatus === 'completed')
 export const FINISHED = ['completed', 'failed', 'killed']
 
 // ---- 部品 ----
@@ -223,7 +227,7 @@ const rolesArea = (U: UI, d: DashboardData) => {
           // 動いているかはエンジンの担当一覧を正とする（取れないときだけ jobs）
           const active =
             d.agents !== null
-              ? d.agents.some(a => RUNNING.includes(a.status) && (a.type === r.agent || a.type === `buntan-mods:${r.agent}`))
+              ? d.agents.some(a => isActive(a) && (a.type === r.agent || a.type === `buntan-mods:${r.agent}`))
               : d.jobs.some(j => j.agent === r.agent && j.state === 'running')
           // 動いている担当は ▶ と行全体を黄色に
           const style = { dimColor: !d.enabled && !active, color: active ? 'yellow' : undefined, bold: active }
@@ -355,7 +359,7 @@ const agentArea = (U: UI, d: DashboardData) => {
   })
   const liveIds = new Set(live.map(a => a.id))
   const all: AgentLike[] = [...live, ...snaps.filter(s => !liveIds.has(s.id))]
-  const running = all.filter(a => RUNNING.includes(a.status))
+  const running = all.filter(a => isActive(a))
   const finished = all.filter(a => FINISHED.includes(a.status))
   const cost = all.reduce((n, a) => n + (a.cost?.usd ?? 0), 0)
   const tokens = all.reduce((n, a) => n + a.tokenCount, 0)
