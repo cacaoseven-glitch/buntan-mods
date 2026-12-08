@@ -444,6 +444,10 @@ test('純関数：barRuns は合計が width で、色の連なりが少ない',
   expect(half[0]!.color).toBe('#ef4444') // 左端は赤
   const full = barRuns(100, 20)
   expect(full[full.length - 1]!.color).toBe('#22c55e') // 100% の右端は緑
+  // greenFirst（コンテキスト窓）：左端が緑、100% の右端が赤
+  const ctx = barRuns(100, 20, true)
+  expect(ctx[0]!.color).toBe('#22c55e')
+  expect(ctx[ctx.length - 1]!.color).toBe('#ef4444')
 })
 
 test('純関数：remainingColor・cardLayout・pluginOf・mcpServerOf', () => {

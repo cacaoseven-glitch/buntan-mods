@@ -105,8 +105,8 @@ const splitRuns = (runs: Run[], at: number): [Run[], Run[]] => {
 }
 const segs = (U: UI, runs: Run[]) =>
   runs.map(r => <U.Box width={0} height={1} flexGrow={r.len} backgroundColor={r.color} />)
-const bar = (U: UI, left: number, width: number) => {
-  const runs = barRuns(left, width)
+const bar = (U: UI, left: number, width: number, greenFirst = false) => {
+  const runs = barRuns(left, width, greenFirst)
   const total = runs.reduce((n, r) => n + r.len, 0)
   const mid = Math.floor(total / 2)
   const [a, b] = splitRuns(runs, mid)
@@ -119,7 +119,7 @@ const bar = (U: UI, left: number, width: number) => {
   )
 }
 // 「ラベル の残り」「98%」「バー」「補足」の 4 行カード
-const remainCard = (U: UI, width: number, frame: string, title: string, left: number, barW: number, note?: string) =>
+const remainCard = (U: UI, width: number, frame: string, title: string, left: number, barW: number, note?: string, greenFirst = false) =>
   card(
     U,
     width,
@@ -129,7 +129,7 @@ const remainCard = (U: UI, width: number, frame: string, title: string, left: nu
         <U.Text bold>{title}</U.Text>
         <U.Text bold color={remainingColor(left)}>{pctText(left)}</U.Text>
       </U.Box>
-      {bar(U, left, barW)}
+      {bar(U, left, barW, greenFirst)}
       {note !== undefined && <U.Text dimColor wrap="truncate-end">{note}</U.Text>}
     </U.Box>,
   )
@@ -190,7 +190,7 @@ const tokenArea = (U: UI, d: DashboardData) => {
         ctx.tokens !== undefined
           ? `使用 ${formatTokens(ctx.tokens)} / ${formatTokens(ctx.window)} tokens${rest !== undefined ? ` ・ 残り約 ${formatTokens(rest)} tokens` : ''}`
           : undefined
-      ctxCard = remainCard(U, full.cardWidth, FRAME_TOKEN, 'コンテキスト窓 の残り', left, full.barWidth, note)
+      ctxCard = remainCard(U, full.cardWidth, FRAME_TOKEN, 'コンテキスト窓 の残り', left, full.barWidth, note, true) // コンテキスト窓だけ 左端が緑・右端が赤
     }
     body = (
       <U.Box flexDirection="column">
